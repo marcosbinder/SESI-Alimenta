@@ -16,7 +16,6 @@
     "@libsql/client": "^0.17.4",
     "bcrypt": "^6.0.0",
     "compression": "^1.8.2",
-    "concurrently": "^8.2.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
@@ -27,7 +26,6 @@
     "jsonwebtoken": "^9.0.2",
     "node-cron": "^4.5.0",
     "node-windows": "1.0.0-beta.8",
-    "otplib": "^12.0.1",
     "proxy-addr": "^2.0.8",
     "qrcode": "^1.5.3",
     "sanitize-html": "^2.17.6",
@@ -36,6 +34,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "concurrently": "^8.2.2",
     "drizzle-kit": "^0.31.10"
   }
 }
