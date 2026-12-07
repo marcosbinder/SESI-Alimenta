@@ -3,6 +3,18 @@ const path = require('path');
 
 const DIR_BACKUPS = path.resolve(__dirname, '../../backups');
 
+function escaparCaminhoSql(caminhoArquivo) {
+  return String(caminhoArquivo).replace(/\\/g, '/').replace(/'/g, "''");
+}
+
+function removerSeArquivoRegular(caminhoArquivo) {
+  if (!fs.existsSync(caminhoArquivo)) return false;
+  const stat = fs.lstatSync(caminhoArquivo);
+  if (stat.isSymbolicLink() || !stat.isFile()) return false;
+  fs.unlinkSync(caminhoArquivo);
+  return true;
+}
+
 /**
  * Garante que a pasta de backups exista.
  */
@@ -104,16 +116,11 @@ async function limparBackupsAntigos(diasRetencao = 30, manterMinimo = 3) {
       // Se a idade for superior à retenção (ex: > 30 dias)
       if (item.idadeDias > diasRetencao) {
         try {
-          if (fs.existsSync(item.fullPath)) {
-            fs.unlinkSync(item.fullPath);
-          }
+          removerSeArquivoRegular(item.fullPath);
 
           // Remover também arquivos auxiliares WAL/SHM associados se existirem
-          const walPath = `${item.fullPath}-wal`;
-          if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
-
-          const shmPath = `${item.fullPath}-shm`;
-          if (fs.existsSync(shmPath)) fs.unlinkSync(shmPath);
+          removerSeArquivoRegular(`${item.fullPath}-wal`);
+          removerSeArquivoRegular(`${item.fullPath}-shm`);
 
           removidos.push({
             nome: item.nome,
@@ -180,6 +187,7 @@ function obterListaBackups() {
 
 module.exports = {
   DIR_BACKUPS,
+  escaparCaminhoSql,
   garantirDiretorioBackups,
   extrairTimestampBackup,
   limparBackupsAntigos,
