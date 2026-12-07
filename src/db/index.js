@@ -2,7 +2,8 @@ const { drizzle } = require('drizzle-orm/libsql');
 const { createClient } = require('@libsql/client');
 const schema = require('./schema');
 
-const client = createClient({ url: 'file:sqlite.db' });
+const dbUrl = process.env.DATABASE_URL || 'file:sqlite.db';
+const client = createClient({ url: dbUrl });
 
 /**
  * Inicialização e ajuste de performance do SQLite:
@@ -150,4 +151,4 @@ async function initDB() {
 
 const db = drizzle(client, { schema });
 
-module.exports = { db, initDB };
+module.exports = { db, initDB, client };

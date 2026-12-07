@@ -1,9 +1,30 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
-import { db, initDB } from '../src/db/index.js';
-import { usuarios, turmas, feedbacks_lidos, presenca_geral, avaliacoes_comida, auditoria_lixo, solicitacoes_almoco, calendario, catalogo_alimentos, receitas } from '../src/db/schema.js';
 import { eq, sql, and, inArray } from 'drizzle-orm';
+
+// Isolamento de banco: NUNCA gravar no sqlite.db de produção durante os testes (SEC-029)
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sesi-alimenta-test-'));
+const tempDbPath = path.join(tempDir, 'test.db');
+const prodDbPath = path.resolve('sqlite.db');
+
+if (fs.existsSync(prodDbPath)) {
+  fs.copyFileSync(prodDbPath, tempDbPath);
+  if (fs.existsSync(`${prodDbPath}-wal`)) fs.copyFileSync(`${prodDbPath}-wal`, `${tempDbPath}-wal`);
+  if (fs.existsSync(`${prodDbPath}-shm`)) fs.copyFileSync(`${prodDbPath}-shm`, `${tempDbPath}-shm`);
+}
+
+process.env.DATABASE_URL = `file:${tempDbPath.replace(/\\/g, '/')}`;
+
+const { db, initDB, client } = await import('../src/db/index.js');
+const { usuarios, turmas, feedbacks_lidos, presenca_geral, avaliacoes_comida, auditoria_lixo, solicitacoes_almoco, calendario, catalogo_alimentos, receitas } = await import('../src/db/schema.js');
+
+process.on('exit', () => {
+  try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+});
 
 const JWT_SECRET = process.env.JWT_SECRET || 'teste-secret-key-1234567890-segura-32caracteres';
 process.env.JWT_SECRET = JWT_SECRET;
@@ -323,4 +344,5 @@ if (!testTurma) {
   console.log('[PASS] 10. Rastreabilidade de Alimentos Históricos ("Bolo de brownie") & Feedbacks em Lote');
 }
 
+client.close();
 console.log('✅ Todos os testes de integração do Backend passaram com sucesso!');
