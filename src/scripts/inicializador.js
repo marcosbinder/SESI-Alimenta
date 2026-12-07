@@ -103,13 +103,14 @@ async function inicializar() {
             process.exit(0);
         }
 
+        const { isSenhaFraca } = require('../utils/security');
         async function criarAdmin(senha) {
-            if (!senha || senha.trim().length < 8) {
-                console.error("Operação cancelada: A senha deve ter no mínimo 8 caracteres.");
+            if (isSenhaFraca(senha?.trim(), adminUsername)) {
+                console.error("Operação cancelada: Senha fraca. Use 8 a 72 caracteres contendo letras e números.");
                 process.exit(1);
             }
 
-            const hash = await bcrypt.hash(senha.trim(), 10);
+            const hash = await bcrypt.hash(senha.trim(), 12);
 
             await db.insert(usuarios).values({
                 usuario: adminUsername,

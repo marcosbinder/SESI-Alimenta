@@ -2,6 +2,11 @@ const { db } = require('../db');
 const { turmas, alunos_especiais, calendario, avaliacoes_comida, presenca_geral, presenca_restricoes, aluno_restricoes, aluno_turmas, solicitacoes_almoco } = require('../db/schema');
 
 async function main() {
+  if (!process.argv.includes('--confirmar-reset-turmas')) {
+    console.error('[ABORTADO] Este script APAGA todas as tabelas operacionais e recria turmas.');
+    console.error('Execute explicitamente com: node src/scripts/seedTurmas.js --confirmar-reset-turmas');
+    process.exit(1);
+  }
   console.log('[Info] Iniciando o mapeamento estrutural das turmas...');
 
   console.log('[Info] Limpando dependências para liberar as Foreign Keys...');

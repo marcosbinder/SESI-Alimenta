@@ -11,7 +11,7 @@ async function rodarDiagnostico() {
   try {
     const resTempo = await fetch(`${URL_BASE}/teste-tempo`);
     const dadosTempo = await resTempo.json();
-    if (resTempo.ok && dadosTempo.data_hora_brasilia) {
+    if (resTempo.ok && typeof dadosTempo.timestamp === 'number') {
       console.log(" ✅ Servidor respondeu corretamente.\n");
     } else {
       console.log(" ❌ Servidor retornou erro ou formato inválido.\n");
@@ -27,7 +27,7 @@ async function rodarDiagnostico() {
   console.log("[2] Testando Defesa Rate Limit (15 tentativas simultâneas)...");
   const promessasLogin = [];
   for (let i = 0; i < 15; i++) {
-    promessasLogin.push(fetch(`${URL_BASE}/login`, {
+    promessasLogin.push(fetch(`${URL_BASE}/api/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ usuario: 'hacker_teste', senha: '123' })

@@ -6,8 +6,8 @@ const { usuarios } = require('../db/schema');
 
 function gerarSenhaSegura() {
   const envPass = process.env.SEED_DEFAULT_PASSWORD;
-  if (envPass && envPass.length >= 8) return envPass;
-  return crypto.randomBytes(6).toString('hex') + 'S1!';
+  if (envPass && envPass.length >= 12) return envPass;
+  return crypto.randomBytes(12).toString('hex') + 'S1!';
 }
 
 async function seedUsuarios() {
@@ -26,7 +26,7 @@ async function seedUsuarios() {
       
       if (existe.length === 0) {
         const senhaTemporaria = gerarSenhaSegura();
-        const hashSeguro = await bcrypt.hash(senhaTemporaria, 10);
+        const hashSeguro = await bcrypt.hash(senhaTemporaria, 12);
         await db.insert(usuarios).values({ 
           usuario: conta.usuario, 
           senha: hashSeguro, 

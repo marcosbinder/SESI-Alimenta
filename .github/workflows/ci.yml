@@ -48,7 +48,7 @@ jobs:
         run: npx drizzle-kit push
 
       - name: Seed Reference Data
-        run: node src/scripts/seedTurmas.js
+        run: node src/scripts/seedTurmas.js --confirmar-reset-turmas
 
       - name: Run Complete Automated Test Suite
         env:

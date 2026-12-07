@@ -28,7 +28,7 @@ async function executarGoLive() {
     if (!fs.existsSync(backupDir)) {
       fs.mkdirSync(backupDir, { recursive: true });
     }
-    const safeBackupPath = path.join(backupDir, `backup-pre-golive-${Date.now()}.db`).replace(/\\/g, '/');
+    const safeBackupPath = path.join(backupDir, `backup-pre-golive-${Date.now()}.db`).replace(/\\/g, '/').replace(/'/g, "''");
     
     console.log(`[1/3] Gerando backup preventivo em: ${safeBackupPath}`);
     await db.run(sql.raw(`VACUUM INTO '${safeBackupPath}'`));
