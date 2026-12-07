@@ -1,8 +1,13 @@
-const jwt = require('jsonwebtoken');
 const { db } = require('../db');
 const { modo_manutencao } = require('../db/schema');
+const { extrairToken, validarAccessToken } = require('./auth');
 
-const JWT_SECRET = process.env.JWT_SECRET;
+let ultimoConfigManutencao = {
+  ativo: 0,
+  mensagem: 'O sistema está passando por manutenção programada para melhorias técnicas. Retornaremos em breve.',
+  previsao: '',
+  ips_autorizados: '127.0.0.1,::1,::ffff:127.0.0.1'
+};
 
 function normalizarIp(ip) {
   if (!ip) return '127.0.0.1';
@@ -12,23 +17,18 @@ function normalizarIp(ip) {
   return ip;
 }
 
+// SEC-004: Usa estritamente req.ip (respeitando app.set('trust proxy', 'loopback')), jamais XFF cru
 function obterIpCliente(req) {
-  let ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
+  const ip = req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
   return normalizarIp(ip);
 }
 
-function extrairUsuarioToken(req) {
+// SEC-013: Valida assinatura, typ, ativo e token_version no banco
+async function extrairUsuarioToken(req) {
   try {
-    let token = null;
-    const authHeader = req.headers['authorization'];
-    if (authHeader && authHeader.startsWith('Bearer ') && authHeader.split(' ')[1] !== 'undefined') {
-      token = authHeader.split(' ')[1];
-    } else if (req.headers.cookie) {
-      const tokenCookie = req.headers.cookie.split('; ').find(row => row.startsWith('token='));
-      if (tokenCookie) token = tokenCookie.split('=')[1];
-    }
+    const token = extrairToken(req);
     if (!token) return null;
-    return jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+    return await validarAccessToken(token);
   } catch (e) {
     return null;
   }
@@ -37,33 +37,46 @@ function extrairUsuarioToken(req) {
 async function getManutencaoConfig() {
   try {
     const config = await db.select().from(modo_manutencao).limit(1);
-    if (config.length > 0) return config[0];
-  } catch (e) {}
-  return {
-    ativo: 0,
-    mensagem: 'O sistema está passando por manutenção programada para melhorias técnicas. Retornaremos em breve.',
-    previsao: '',
-    ips_autorizados: '127.0.0.1,::1,::ffff:127.0.0.1'
-  };
+    if (config.length > 0) {
+      ultimoConfigManutencao = config[0];
+      return config[0];
+    }
+  } catch (e) {
+    // SEC-027: Fail-closed preservando o último estado conhecido em vez de resetar para ativo=0
+    console.error('[MANUTENÇÃO] Erro ao ler configuração no banco; mantendo último estado conhecido.');
+    return ultimoConfigManutencao;
+  }
+  return ultimoConfigManutencao;
+}
+
+function isIpNaAllowlist(ipCliente, ipsAutorizadosStr) {
+  const ipNorm = normalizarIp(ipCliente).toLowerCase();
+  const isLoopback = ipNorm === '127.0.0.1' || ipNorm === '::1' || ipNorm === 'localhost';
+  if (isLoopback) return true;
+
+  const ipsPermitidos = (ipsAutorizadosStr || '')
+    .split(',')
+    .map(s => normalizarIp(s.trim()).toLowerCase())
+    .filter(ip => Boolean(ip) && ip !== '0.0.0.0'); // SEC-004: bloqueia wildcard 0.0.0.0
+
+  return ipsPermitidos.includes(ipNorm);
 }
 
 async function middlewareManutencao(req, res, next) {
   const caminho = req.path;
 
-  // Rotas sempre permitidas para permitir login de admin, 2FA, verificação de status e assets estáticos
   if (
     caminho.startsWith('/api/status-manutencao') ||
     caminho.startsWith('/api/admin') ||
     caminho.startsWith('/api/login') ||
-    caminho === '/api/minha-sessao' ||
     caminho === '/api/alterar-minha-senha' ||
+    caminho === '/api/logout' ||
     caminho.startsWith('/assets') ||
     caminho === '/ws'
   ) {
     return next();
   }
 
-  // Apenas rotas de API precisam do bloqueio 503
   if (!caminho.startsWith('/api/')) {
     return next();
   }
@@ -72,32 +85,16 @@ async function middlewareManutencao(req, res, next) {
     const config = await getManutencaoConfig();
 
     if (config.ativo === 1) {
-      // 1. Se o usuário estiver autenticado como Administrador TI, permite acesso completo
-      const usuarioLogado = extrairUsuarioToken(req);
+      const usuarioLogado = await extrairUsuarioToken(req);
       if (usuarioLogado && usuarioLogado.tipo === 'admin') {
         return next();
       }
 
-      // 2. Se o IP do dispositivo for loopback ou estiver na lista de IPs autorizados, permite acesso
       const ipCliente = obterIpCliente(req);
-      const ipClienteNorm = (ipCliente || '').toLowerCase();
-      const isLoopback = ipClienteNorm === '127.0.0.1' || ipClienteNorm === '::1' || ipClienteNorm === 'localhost';
-
-      const ipsPermitidos = (config.ips_autorizados || '')
-        .split(',')
-        .map(s => s.trim().toLowerCase())
-        .filter(Boolean);
-
-      const ipAutorizado = 
-        isLoopback ||
-        ipsPermitidos.includes(ipClienteNorm) ||
-        ipsPermitidos.includes('0.0.0.0');
-
-      if (ipAutorizado) {
+      if (isIpNaAllowlist(ipCliente, config.ips_autorizados)) {
         return next();
       }
 
-      // 4. Se não for admin, não for localhost e o IP não for autorizado, bloqueia com 503
       return res.status(503).json({
         modoManutencao: true,
         erro: 'Sistema em manutenção técnica programada.',
@@ -106,10 +103,25 @@ async function middlewareManutencao(req, res, next) {
       });
     }
   } catch (err) {
-    console.error('[MANUTENÇÃO] Erro ao checar status:', err);
+    console.error('[MANUTENÇÃO] Erro ao checar status:', err.message);
+    if (ultimoConfigManutencao.ativo === 1) {
+      return res.status(503).json({
+        modoManutencao: true,
+        erro: 'Sistema em manutenção técnica programada.',
+        mensagem: ultimoConfigManutencao.mensagem,
+        previsao: ultimoConfigManutencao.previsao || ''
+      });
+    }
   }
 
   next();
 }
 
-module.exports = { middlewareManutencao, obterIpCliente, getManutencaoConfig, extrairUsuarioToken };
+module.exports = {
+  middlewareManutencao,
+  obterIpCliente,
+  normalizarIp,
+  isIpNaAllowlist,
+  getManutencaoConfig,
+  extrairUsuarioToken
+};
