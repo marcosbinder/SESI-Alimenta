@@ -11,21 +11,19 @@ const express = require('express');
 const { eq, and, inArray, lt, sql } = require('drizzle-orm');
 const { z } = require('zod');
 const { db } = require('../db');
-const { turmas, alunos_especiais, presenca_geral, avaliacoes_comida, presenca_restricoes, calendario, dias_nao_letivos, dias_ignorados_turma, auditoria_lixo, usuarios, aluno_turmas, restricoes, aluno_restricoes, solicitacoes_almoco } = require('../db/schema');
-const jwt = require('jsonwebtoken');
+const { turmas, alunos_especiais, presenca_geral, avaliacoes_comida, presenca_restricoes, calendario, dias_nao_letivos, dias_ignorados_turma, aluno_turmas, restricoes, aluno_restricoes, solicitacoes_almoco } = require('../db/schema');
 const sanitizeHtml = require('sanitize-html');
 const crypto = require('crypto');
 const { calcularSimilaridade } = require('../utils/fuzzy');
 const { verificarToken, autorizar } = require('../middlewares/auth');
+const { getDataHojeBRT, getAgoraIsoBRT } = require('../utils/security');
 const router = express.Router();
 
-function getHoje() {
-  const d = new Date(new Date().toLocaleString("en-US", {timeZone: "America/Sao_Paulo"}));
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+const limparHtml = (val) => sanitizeHtml(String(val || '').trim(), { allowedTags: [], allowedAttributes: {} });
 
-router.use(verificarToken);
-const apenasProfessor = autorizar(['professor']);
+function getHoje() {
+  return getDataHojeBRT();
+}
 
 async function getUltimoDiaLetivoDaTurma(turmaId, dataAtualStr) {
   const turmaInfo = await db.select().from(turmas).where(eq(turmas.id, turmaId));
@@ -48,12 +46,13 @@ async function getUltimoDiaLetivoDaTurma(turmaId, dataAtualStr) {
   let data = new Date(dataAtualStr + 'T12:00:00-03:00');
   let dataStr = '';
 
-  while (true) {
+  // SEC-017 / SEC-034: Limite de 365 iterações elimina loop infinito; pula sábados e alinha sexta do 3º ano SENAI/EM
+  for (let iter = 0; iter < 365; iter++) {
     data.setDate(data.getDate() - 1);
     dataStr = `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, '0')}-${String(data.getDate()).padStart(2, '0')}`;
     const diaSemana = data.getDay();
 
-    if (diaSemana === 0) continue;
+    if (diaSemana === 0 || diaSemana === 6) continue;
     
     const feriado = await db.select().from(dias_nao_letivos).where(eq(dias_nao_letivos.data, dataStr));
     if (feriado.length > 0) continue;
@@ -65,27 +64,30 @@ async function getUltimoDiaLetivoDaTurma(turmaId, dataAtualStr) {
       temAula = true;
     } else if (nivelNorm === 'Ensino Tecnico (SENAI)') {
       if (ano === 2 && (diaSemana === 2 || diaSemana === 4)) temAula = true;
-      if (ano === 3 && (diaSemana === 1)) temAula = true;
+      if (ano === 3 && (diaSemana === 1 || diaSemana === 5)) temAula = true;
     } else if (nivelNorm === 'Ensino Medio') {
       temAula = true;
       if (ano === 2 && (diaSemana === 2 || diaSemana === 4)) temAula = false;
-      if (ano === 3 && (diaSemana === 1)) temAula = false;
+      if (ano === 3 && (diaSemana === 1 || diaSemana === 5)) temAula = false;
+    } else {
+      return null;
     }
 
     if (temAula) return dataStr;
   }
+  return null;
 }
 
 const acessoCompartilhado = autorizar(['professor', 'cozinha', 'coordenacao']);
 
-router.get('/turmas', acessoCompartilhado, async (req, res, next) => {
+router.get('/turmas', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const dados = await db.select().from(turmas);
     res.json({ sucesso: true, dados });
   } catch (erro) { next(erro); }
 });
 
-router.get('/status-hoje', acessoCompartilhado, async (req, res, next) => {
+router.get('/status-hoje', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const hoje = getHoje();
     const feriado = await db.select().from(dias_nao_letivos).where(eq(dias_nao_letivos.data, hoje));
@@ -93,7 +95,7 @@ router.get('/status-hoje', acessoCompartilhado, async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
-router.get('/cardapio-geral-hoje', acessoCompartilhado, async (req, res, next) => {
+router.get('/cardapio-geral-hoje', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const hoje = getHoje();
     const cardapios = await db.select().from(calendario).where(eq(calendario.data, hoje));
@@ -105,7 +107,7 @@ router.get('/cardapio-geral-hoje', acessoCompartilhado, async (req, res, next) =
   } catch (erro) { next(erro); }
 });
 
-router.get('/alunos-especiais/turma/:id', acessoCompartilhado, async (req, res, next) => {
+router.get('/alunos-especiais/turma/:id', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const turmaId = Number(req.params.id);
     if (isNaN(turmaId) || turmaId <= 0) return res.status(400).json({ erro: 'ID de turma inválido.' });
@@ -137,7 +139,7 @@ router.get('/alunos-especiais/turma/:id', acessoCompartilhado, async (req, res, 
   } catch (erro) { next(erro); }
 });
 
-router.get('/info-lanches/turma/:id', acessoCompartilhado, async (req, res, next) => {
+router.get('/info-lanches/turma/:id', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const turma_id = Number(req.params.id);
     if (isNaN(turma_id) || turma_id <= 0) return res.status(400).json({ erro: 'ID de turma inválido.' });
@@ -154,7 +156,7 @@ router.get('/info-lanches/turma/:id', acessoCompartilhado, async (req, res, next
   } catch (erro) { next(erro); }
 });
 
-router.get('/status-lancamentos-hoje', acessoCompartilhado, async (req, res, next) => {
+router.get('/status-lancamentos-hoje', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const hoje = getHoje();
     const lancamentos = await db.select({ turma_id: presenca_geral.turma_id }).from(presenca_geral).where(eq(presenca_geral.data, hoje));
@@ -162,7 +164,7 @@ router.get('/status-lancamentos-hoje', acessoCompartilhado, async (req, res, nex
   } catch (erro) { next(erro); }
 });
 
-router.get('/dados-preenchidos/turma/:id', acessoCompartilhado, async (req, res, next) => {
+router.get('/dados-preenchidos/turma/:id', verificarToken, acessoCompartilhado, async (req, res, next) => {
   try {
     const turma_id = Number(req.params.id);
     if (isNaN(turma_id) || turma_id <= 0) return res.status(400).json({ erro: 'ID de turma inválido.' });
@@ -230,22 +232,22 @@ router.get('/dados-preenchidos/turma/:id', acessoCompartilhado, async (req, res,
   } catch (erro) { next(erro); }
 });
 
-router.post('/lancamento-completo', autorizar(['professor', 'coordenacao']), async (req, res, next) => {
+router.post('/lancamento-completo', verificarToken, autorizar(['professor', 'coordenacao']), async (req, res, next) => {
   try {
     const schema = z.object({
       turma_id: z.number().int().positive(),
-      quantidade_geral: z.union([z.number().int().min(0).max(32), z.object({ LM: z.number().int().min(0).max(32), A: z.number().int().min(0).max(32), LT: z.number().int().min(0).max(32) })]),
+      quantidade_geral: z.union([z.number().int().min(0).max(32), z.object({ LM: z.number().int().min(0).max(32), A: z.number().int().min(0).max(32), LT: z.number().int().min(0).max(32) }).strict()]),
       avaliacoes: z.array(z.object({
         tipo_refeicao: z.enum(['LM', 'A', 'LT']), 
         gostaram: z.number().int().min(0).max(32),
-        observacao: z.string().optional()
-      })).max(3, "Máximo de 3 turnos avaliados simultaneamente."),
+        observacao: z.string().max(500).optional()
+      }).strict()).max(3, "Máximo de 3 turnos avaliados simultaneamente."),
       dietas: z.array(z.object({
         aluno_id: z.number().int().positive(),
         presente: z.boolean().optional(),
-        refeicoes: z.object({ LM: z.boolean(), A: z.boolean(), LT: z.boolean() }).optional()
-      })).max(100, "Limite de dietas excedido por requisição.")
-    });
+        refeicoes: z.object({ LM: z.boolean(), A: z.boolean(), LT: z.boolean() }).strict().optional()
+      }).strict()).max(100, "Limite de dietas excedido por requisição.")
+    }).strict();
 
     const parse = schema.safeParse(req.body);
     if (!parse.success) return res.status(400).json({ erro: 'Violação de regras: Estrutura de dados corrompida.' });
@@ -262,9 +264,19 @@ router.post('/lancamento-completo', autorizar(['professor', 'coordenacao']), asy
     if (diaIgnorado.length > 0) return res.status(403).json({ erro: 'A nutrição foi informada que esta turma não terá aula hoje.' });
     
     const nivelNorm = turma.nivel.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+    // SEC-020: Valida coerência entre tipo de quantidade_geral e nível da turma
+    if (nivelNorm === 'Ensino Tecnico (SENAI)') {
+      if (typeof quantidade_geral !== 'object' || quantidade_geral === null) {
+        return res.status(400).json({ erro: 'Turmas SENAI exigem quantitativo por turno (LM, A, LT).' });
+      }
+    } else if (typeof quantidade_geral !== 'number') {
+      return res.status(400).json({ erro: 'Turmas regulares exigem quantitativo numérico único.' });
+    }
+
     const diaDaSemana = new Date(hoje + 'T12:00:00-03:00').getDay();
     
-    if (diaDaSemana === 0) {
+    if (diaDaSemana === 0 || diaDaSemana === 6) {
         return res.status(403).json({ erro: 'Não é possível lançar chamada em fins de semana.' });
     }
     const feriadoHoje = await db.select().from(dias_nao_letivos).where(eq(dias_nao_letivos.data, hoje));
@@ -351,7 +363,8 @@ router.post('/lancamento-completo', autorizar(['professor', 'coordenacao']), asy
             const regGeral = registrosOntem.find(r => r.tipo_refeicao === 'Geral');
             const presentes_ontem = regEspecifico ? regEspecifico.quantidade : (regGeral ? regGeral.quantidade : 0);
 
-            const gostaramAjustado = Math.min(aval.gostaram, Math.max(presentes_ontem, aval.gostaram));
+            // SEC-020: Corrige no-op de clamping — votos 'gostaram' jamais excedem os presentes do dia anterior
+            const gostaramAjustado = presentes_ontem > 0 ? Math.min(aval.gostaram, presentes_ontem) : 0;
             const nao_gostaram_calculado = presentes_ontem > 0 ? Math.max(0, presentes_ontem - gostaramAjustado) : 0;
             
             const observacaoSegura = aval.observacao ? sanitizeHtml(aval.observacao.trim(), {
@@ -426,11 +439,9 @@ router.post('/lancamento-completo', autorizar(['professor', 'coordenacao']), asy
       const { broadcastEvento } = require('../websocket');
       broadcastEvento('presenca_atualizada', {
         turma_id,
-        turma_nome: turma.nome,
+        turma_nome: `${turma.ano}º ${turma.identificador}`,
         nivel: turma.nivel,
-        data: hoje,
-        usuario: req.usuarioLogado.usuario,
-        quantidade_geral
+        data: hoje
       });
     } catch (wsErr) {}
     
@@ -440,30 +451,28 @@ router.post('/lancamento-completo', autorizar(['professor', 'coordenacao']), asy
   }
 });
 
-router.post('/solicitacoes/lote', autorizar(['professor', 'coordenacao']), async (req, res, next) => {
+router.post('/solicitacoes/lote', verificarToken, autorizar(['professor', 'coordenacao']), async (req, res, next) => {
   try {
     const schema = z.object({
-      data: z.string().min(1),
-      motivo_lote: z.string().min(1),
+      data: z.string().trim().min(1).max(300),
+      motivo_lote: z.string().trim().min(1).max(500),
       alunos: z.array(z.object({
-        nome: z.string().min(1),
-        sobrenome: z.string().min(1),
-        chamada: z.union([z.string(), z.number()]).optional().transform(val => (val && String(val).trim() !== '') ? String(val).trim() : 'S/N'),
+        nome: z.string().trim().min(1).max(100),
+        sobrenome: z.string().trim().min(1).max(100),
+        chamada: z.union([z.string().max(20), z.number().int().min(0).max(9999)]).optional().transform(val => (val !== undefined && val !== null && String(val).trim() !== '') ? String(val).trim().slice(0, 20) : 'S/N'),
         turma_id: z.number().int().positive(),
         is_dieta: z.number().int().min(0).max(1)
-      })).min(1)
-    });
+      }).strict()).min(1).max(60, 'Limite máximo de 60 alunos por lote excedido.')
+    }).strict();
     
     const parse = schema.safeParse(req.body);
     if (!parse.success) return res.status(400).json({ erro: 'Dados de lote inválidos.' });
     
     const { data: datas, motivo_lote, alunos } = parse.data;
-    const motivoSeguro = sanitizeHtml(motivo_lote.trim(), { allowedTags: [], allowedAttributes: {} });
+    const motivoSeguro = limparHtml(motivo_lote);
+    const datasSeguras = limparHtml(datas);
     const grupo_lote_id = crypto.randomUUID();
-    
-    const partes = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).formatToParts(new Date());
-    const mapDt = {}; partes.forEach(({ type, value }) => { mapDt[type] = value; });
-    const agora = `${mapDt.year}-${mapDt.month}-${mapDt.day} ${mapDt.hour}:${mapDt.minute}:${mapDt.second}`;
+    const agora = getAgoraIsoBRT();
 
     const alunosEspeciaisDb = await db.select().from(alunos_especiais);
     const restricoesMap = await db.select().from(aluno_restricoes);
@@ -506,12 +515,12 @@ router.post('/solicitacoes/lote', autorizar(['professor', 'coordenacao']), async
 
       inserts.push({
         professor_id: req.usuarioLogado.id,
-        aluno_nome: aluno.nome,
-        aluno_sobrenome: aluno.sobrenome,
-        chamada: String(aluno.chamada),
+        aluno_nome: limparHtml(aluno.nome),
+        aluno_sobrenome: limparHtml(aluno.sobrenome),
+        chamada: limparHtml(String(aluno.chamada)),
         turma_id: aluno.turma_id,
         motivo: motivoSeguro,
-        datas: datas,
+        datas: datasSeguras,
         is_dieta: aluno.is_dieta,
         status: 'Pendente',
         criado_em: agora,

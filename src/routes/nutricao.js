@@ -12,51 +12,69 @@ const express = require('express');
 const { eq, and, like, sql, gte, asc } = require('drizzle-orm');
 const { calcularSimilaridade } = require('../utils/fuzzy.js');
 const { z } = require('zod');
+const sanitizeHtml = require('sanitize-html');
+const { rateLimit } = require('express-rate-limit');
 const { db } = require('../db');
-const { turmas, alunos_especiais, presenca_geral, presenca_restricoes, auditoria_lixo, receitas, catalogo_alimentos, calendario, avaliacoes_comida, dias_nao_letivos, dias_ignorados_turma, usuarios, aluno_turmas, restricoes, aluno_restricoes, solicitacoes_almoco, logs_sistema, parametros_sistema, feedbacks_lidos } = require('../db/schema');
+const { turmas, alunos_especiais, presenca_geral, presenca_restricoes, auditoria_lixo, receitas, catalogo_alimentos, calendario, avaliacoes_comida, dias_nao_letivos, dias_ignorados_turma, aluno_turmas, restricoes, aluno_restricoes, solicitacoes_almoco, parametros_sistema, feedbacks_lidos } = require('../db/schema');
 const { verificarToken, autorizar } = require('../middlewares/auth');
+const { getDataHojeBRT, getDataOffsetBRT, getAgoraFormatadoBRT } = require('../utils/security');
 
 const router = express.Router();
 
 const limparTexto = (str) => {
   if (typeof str !== 'string') return null;
-  const s = str.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-  return s || null;
+  const limpo = sanitizeHtml(str.replace(/[\u200B-\u200D\uFEFF]/g, '').trim(), {
+    allowedTags: [],
+    allowedAttributes: {}
+  });
+  return limpo || null;
 };
 
+const limitadorBiCsv = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `bicsv:${req.ip || '127.0.0.1'}:${req.usuarioLogado?.id || 0}`,
+  message: { erro: 'Muitas consultas pesadas de BI/exportação. Aguarde alguns minutos.' }
+});
+
+function isDataIsoValida(dataStr) {
+  if (typeof dataStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dataStr)) return false;
+  const [y, m, d] = dataStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 const cronogramaPersonaliza = { 1: [7, 8, 9], 2: [7, 9], 3: [8, 9], 4: [7, 8, 9], 5: [7, 8, 9] };
-const JWT_SECRET = process.env.JWT_SECRET;
 
 function isValidSenaiDay(ano, diaDaSemana) {
-    if (ano === 2) return diaDaSemana === 2 || diaDaSemana === 4; // Terça e Quinta
-    if (ano === 3) return diaDaSemana === 1 || diaDaSemana === 5; // Segunda e Sexta
-    return false;
+  if (ano === 2) return diaDaSemana === 2 || diaDaSemana === 4; // Terça e Quinta
+  if (ano === 3) return diaDaSemana === 1 || diaDaSemana === 5; // Segunda e Sexta
+  return false;
 }
 
 function getHoje() {
-  const d = new Date(new Date().toLocaleString("en-US", {timeZone: "America/Sao_Paulo"}));
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return getDataHojeBRT();
 }
 
+// SEC-017 / SEC-034: Loop limitado a 365 dias e pulando sábados e domingos
 async function getUltimoDiaLetivo(dataAtualStr) {
   let data = new Date(dataAtualStr + 'T12:00:00-03:00');
   let dataStr = '';
-  while (true) {
+  for (let iter = 0; iter < 365; iter++) {
     data.setDate(data.getDate() - 1);
     dataStr = `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, '0')}-${String(data.getDate()).padStart(2, '0')}`;
     const diaSemana = data.getDay();
-    if (diaSemana === 0) continue;
+    if (diaSemana === 0 || diaSemana === 6) continue;
     const feriado = await db.select().from(dias_nao_letivos).where(eq(dias_nao_letivos.data, dataStr));
     if (feriado.length > 0) continue;
-    break;
+    return dataStr;
   }
-  return dataStr;
+  return dataAtualStr;
 }
 
-router.use(verificarToken);
-const apenasCozinha = autorizar(['cozinha']);
-
-
+const apenasCozinha = [verificarToken, autorizar(['cozinha'])];
 
 router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) => {
   try {
@@ -88,12 +106,13 @@ router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) =
        }
        else if (nivelNorm === 'Ensino Medio') {
           const is2AnoFora = Number(turma.ano) === 2 && (diaDaSemana === 2 || diaDaSemana === 4);
-          const is3AnoFora = Number(turma.ano) === 3 && (diaDaSemana === 1);
+          const is3AnoFora = Number(turma.ano) === 3 && (diaDaSemana === 1 || diaDaSemana === 5);
           if (is2AnoFora || is3AnoFora) return;
           turnosEsperadosLixo.add('LM');
        }
        else if (nivelNorm === 'Personaliza') {
-          turnosEsperadosLixo.add('A');
+          const anosPers = cronogramaPersonaliza[diaDaSemana] || [];
+          if (anosPers.includes(Number(turma.ano))) turnosEsperadosLixo.add('A');
        }
     });
     
@@ -101,8 +120,7 @@ router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) =
     const turnosComLixo = lixoOntem.map(l => l.tipo_refeicao);
     const lixoPendente = Array.from(turnosEsperadosLixo).filter(t => !turnosComLixo.includes(t));
     
-    const d = new Date(); d.setDate(d.getDate() - 15);
-    const dataCorte = d.toISOString().split('T')[0];
+    const dataCorte = getDataOffsetBRT(-15, 0);
     
     const presencasPassadas = await db.select().from(presenca_geral).where(and(gte(presenca_geral.data, dataCorte), sql`${presenca_geral.data} <= ${hoje}`));
     const cardapiosPassados = await db.select().from(calendario).where(and(gte(calendario.data, dataCorte), sql`${calendario.data} <= ${hoje}`));
@@ -123,15 +141,16 @@ router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) =
        else if (nivelNorm === 'Ensino Tecnico (SENAI)') {
           if (isValidSenaiDay(Number(turma.ano), diaDaSemana)) refeicoesEsperadas = ['LM', 'A', 'LT'];
        }
-       else if (nivelNorm === 'Ensino Medio') {
-          const is2AnoFora = Number(turma.ano) === 2 && (diaDaSemana === 2 || diaDaSemana === 4);
-          const is3AnoFora = Number(turma.ano) === 3 && (diaDaSemana === 1);
-          if (is2AnoFora || is3AnoFora) return;
-          refeicoesEsperadas = ['LM'];
-       }
-       else if (nivelNorm === 'Personaliza') {
-          refeicoesEsperadas = ['A'];
-       }
+        else if (nivelNorm === 'Ensino Medio') {
+           const is2AnoFora = Number(turma.ano) === 2 && (diaDaSemana === 2 || diaDaSemana === 4);
+           const is3AnoFora = Number(turma.ano) === 3 && (diaDaSemana === 1 || diaDaSemana === 5);
+           if (is2AnoFora || is3AnoFora) return;
+           refeicoesEsperadas = ['LM'];
+        }
+        else if (nivelNorm === 'Personaliza') {
+           const anosPers = cronogramaPersonaliza[diaDaSemana] || [];
+           if (anosPers.includes(Number(turma.ano))) refeicoesEsperadas = ['A'];
+        }
        
        refeicoesEsperadas.forEach(ref => {
          const tiposCompativeis = nivelNorm === 'Fundamental 2' && Number(turma.ano) === 9 && ref === 'LM' ? ['LM', 'LT'] : [ref];
@@ -162,7 +181,7 @@ router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) =
         const dataObjHoje = new Date(hoje + 'T12:00:00-03:00');
         const diaDaSemanaHoje = dataObjHoje.getDay();
         
-        if (diaDaSemanaHoje !== 0) {
+        if (diaDaSemanaHoje !== 0 && diaDaSemanaHoje !== 6) {
             todasTurmas.forEach(t => {
                if (ignoradosHojeSet.has(t.id)) return;
 
@@ -176,11 +195,12 @@ router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) =
                }
                else if (nivelNorm === 'Ensino Medio') {
                   const is2AnoFora = Number(t.ano) === 2 && (diaDaSemanaHoje === 2 || diaDaSemanaHoje === 4);
-                  const is3AnoFora = Number(t.ano) === 3 && (diaDaSemanaHoje === 1);
+                  const is3AnoFora = Number(t.ano) === 3 && (diaDaSemanaHoje === 1 || diaDaSemanaHoje === 5);
                   if (!is2AnoFora && !is3AnoFora) refeicoesEsperadas = ['LM'];
                }
                else if (nivelNorm === 'Personaliza') {
-                  refeicoesEsperadas = ['A'];
+                  const anosPers = cronogramaPersonaliza[diaDaSemanaHoje] || [];
+                  if (anosPers.includes(Number(t.ano))) refeicoesEsperadas = ['A'];
                }
                
                refeicoesEsperadas.forEach(ref => {
@@ -208,15 +228,19 @@ router.get('/painel-cozinha/pendencias', apenasCozinha, async (req, res, next) =
 
 router.post('/feriados', apenasCozinha, async (req, res, next) => {
   try {
-    const schema = z.object({ data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), descricao: z.string().optional() });
-    const parse = schema.safeParse(req.body);
-    if (!parse.success) return res.status(400).json({ erro: 'Data inválida.' });
+    const schema = z.object({
+      data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      descricao: z.string().max(120).optional()
+    }).strict();
+    const parse = schema.safeParse(req.body || {});
+    if (!parse.success || !isDataIsoValida(parse.data.data)) return res.status(400).json({ erro: 'Data inválida.' });
     
     const { data, descricao } = parse.data;
+    const descLimpa = limparTexto(descricao) || 'Feriado Escolar';
     const existe = await db.select().from(dias_nao_letivos).where(eq(dias_nao_letivos.data, data));
     
     if (existe.length === 0) {
-      await db.insert(dias_nao_letivos).values({ data, descricao: descricao || 'Feriado Escolar' });
+      await db.insert(dias_nao_letivos).values({ data, descricao: descLimpa });
     }
     res.json({ sucesso: true, status: 'adicionado' });
   } catch (erro) { next(erro); }
@@ -224,20 +248,32 @@ router.post('/feriados', apenasCozinha, async (req, res, next) => {
 
 router.post('/ignorar-turma', apenasCozinha, async (req, res, next) => {
   try {
-    const { data, turma_id } = req.body;
-    if (!data || !turma_id) return res.status(400).json({ erro: 'Data e turma_id são obrigatórios.' });
+    const schema = z.object({
+      data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      turma_id: z.coerce.number().int().positive()
+    }).strict();
+    const parse = schema.safeParse(req.body || {});
+    if (!parse.success || !isDataIsoValida(parse.data.data)) {
+      return res.status(400).json({ erro: 'Data e turma_id válidos são obrigatórios.' });
+    }
     
-    await db.insert(dias_ignorados_turma).values({ data, turma_id }).onConflictDoNothing();
+    await db.insert(dias_ignorados_turma).values({ data: parse.data.data, turma_id: parse.data.turma_id }).onConflictDoNothing();
     res.json({ sucesso: true, status: 'ignorado' });
   } catch (erro) { next(erro); }
 });
 
 router.delete('/ignorar-turma', apenasCozinha, async (req, res, next) => {
   try {
-    const { data, turma_id } = req.body;
-    if (!data || !turma_id) return res.status(400).json({ erro: 'Data e turma_id são obrigatórios.' });
+    const schema = z.object({
+      data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      turma_id: z.coerce.number().int().positive()
+    }).strict();
+    const parse = schema.safeParse(req.body || {});
+    if (!parse.success || !isDataIsoValida(parse.data.data)) {
+      return res.status(400).json({ erro: 'Data e turma_id válidos são obrigatórios.' });
+    }
     
-    await db.delete(dias_ignorados_turma).where(and(eq(dias_ignorados_turma.data, data), eq(dias_ignorados_turma.turma_id, turma_id)));
+    await db.delete(dias_ignorados_turma).where(and(eq(dias_ignorados_turma.data, parse.data.data), eq(dias_ignorados_turma.turma_id, parse.data.turma_id)));
     res.json({ sucesso: true, status: 'removido' });
   } catch (erro) { next(erro); }
 });
@@ -245,6 +281,7 @@ router.delete('/ignorar-turma', apenasCozinha, async (req, res, next) => {
 router.delete('/feriados/:data', apenasCozinha, async (req, res, next) => {
   try {
     const data = req.params.data;
+    if (!isDataIsoValida(data)) return res.status(400).json({ erro: 'Formato de data inválido.' });
     await db.delete(dias_nao_letivos).where(eq(dias_nao_letivos.data, data));
     res.json({ sucesso: true, status: 'removido' });
   } catch (erro) { next(erro); }
@@ -306,11 +343,13 @@ router.get('/painel-cozinha/dashboard', apenasCozinha, async (req, res, next) =>
       }
       else if (nivelNorm === 'Ensino Medio') {
         const is2AnoFora = Number(turma.ano) === 2 && (diaDaSemana === 2 || diaDaSemana === 4);
-        const is3AnoFora = Number(turma.ano) === 3 && (diaDaSemana === 1);
+        const is3AnoFora = Number(turma.ano) === 3 && (diaDaSemana === 1 || diaDaSemana === 5);
         if (is2AnoFora || is3AnoFora) continue;
         refeicoesDaTurma = ['LM'];
       }
       else if (nivelNorm === 'Personaliza') {
+        const anosPers = cronogramaPersonaliza[diaDaSemana] || [];
+        if (!anosPers.includes(Number(turma.ano))) continue;
         refeicoesDaTurma = ['A'];
       } else continue;
        
@@ -422,6 +461,7 @@ router.get('/painel-cozinha/dashboard', apenasCozinha, async (req, res, next) =>
 router.get('/painel-cozinha/resumo-dia/:data', apenasCozinha, async (req, res, next) => {
   try {
     const { data } = req.params;
+    if (!isDataIsoValida(data)) return res.status(400).json({ erro: 'Formato de data inválido (YYYY-MM-DD).' });
     const cardapio = await db.select().from(calendario).where(eq(calendario.data, data));
     const lixo = await db.select().from(auditoria_lixo).where(eq(auditoria_lixo.data, data));
     const avaliacoes = await db.select().from(avaliacoes_comida).where(eq(avaliacoes_comida.data, data));
@@ -435,10 +475,14 @@ router.get('/painel-cozinha/resumo-dia/:data', apenasCozinha, async (req, res, n
   } catch (erro) { next(erro); }
 });
 
-router.get('/painel-cozinha/relatorio-mensal/:ano/:mes', autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
+router.get('/painel-cozinha/relatorio-mensal/:ano/:mes', verificarToken, autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
   try {
     const { ano, mes } = req.params;
-    const prefixo = `${ano}-${String(mes).padStart(2, '0')}%`;
+    // SEC-031: Bloqueia injeção de wildcards LIKE (% e _) nos parâmetros :ano e :mes
+    if (!/^\d{4}$/.test(String(ano)) || !/^(0?[1-9]|1[0-2])$/.test(String(mes))) {
+      return res.status(400).json({ erro: 'Ano ou mês inválido.' });
+    }
+    const prefixo = `${ano}-${String(mes).padStart(2, '0')}-%`;
 
     const [presencasDb] = await db.select({ total: sql`SUM(${presenca_geral.quantidade})` })
                                   .from(presenca_geral).where(like(presenca_geral.data, prefixo));
@@ -483,13 +527,15 @@ router.post('/auditoria-lixo', apenasCozinha, async (req, res, next) => {
   try {
     const schema = z.object({
         tipo_refeicao: z.enum(['LM', 'A', 'LT']),
-        lixo_limpo_kg: z.preprocess(v => Number(v), z.number().min(0)),
-        lixo_sujo_kg: z.preprocess(v => Number(v), z.number().min(0)),
+        lixo_limpo_kg: z.preprocess(v => Number(v), z.number().finite().min(0).max(500)),
+        lixo_sujo_kg: z.preprocess(v => Number(v), z.number().finite().min(0).max(500)),
         data_ref: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Formato ISO de data inválido.").optional()
-      });
+      }).strict();
 
     const parse = schema.safeParse(req.body);
-    if (!parse.success) return res.status(400).json({ erro: 'Dados de peso corrompidos ou turno inválido.' });
+    if (!parse.success || (parse.data.data_ref && !isDataIsoValida(parse.data.data_ref))) {
+      return res.status(400).json({ erro: 'Dados de peso corrompidos, fora do limite (0–500 kg) ou data inválida.' });
+    }
 
     const { tipo_refeicao, lixo_limpo_kg, lixo_sujo_kg, data_ref } = parse.data;
     const dataHoje = getHoje();
@@ -526,11 +572,9 @@ router.post('/auditoria-lixo', apenasCozinha, async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
-router.get('/painel-cozinha/bi', autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
+router.get('/painel-cozinha/bi', verificarToken, autorizar(['cozinha', 'coordenacao']), limitadorBiCsv, async (req, res, next) => {
   try {
-    const dataCorteObj = new Date();
-    dataCorteObj.setMonth(dataCorteObj.getMonth() - 6);
-    const dataCorte = `${dataCorteObj.getFullYear()}-${String(dataCorteObj.getMonth() + 1).padStart(2, '0')}-${String(dataCorteObj.getDate()).padStart(2, '0')}`;
+    const dataCorte = getDataOffsetBRT(0, -6);
     
     const relatoriosRaw = await db.all(sql`
       WITH Turnos AS (
@@ -635,7 +679,7 @@ router.get('/painel-cozinha/bi', autorizar(['cozinha', 'coordenacao']), async (r
   }
 });
 
-router.get('/painel-cozinha/feedbacks-lidos', autorizar(['cozinha', 'coordenacao', 'admin']), async (req, res, next) => {
+router.get('/painel-cozinha/feedbacks-lidos', verificarToken, autorizar(['cozinha', 'coordenacao', 'admin']), async (req, res, next) => {
   try {
     const usuarioId = req.usuarioLogado.id;
     const lidos = await db.select({ feedback_id: feedbacks_lidos.feedback_id })
@@ -645,19 +689,20 @@ router.get('/painel-cozinha/feedbacks-lidos', autorizar(['cozinha', 'coordenacao
   } catch (erro) { next(erro); }
 });
 
-router.post('/painel-cozinha/feedbacks-lidos/alternar', autorizar(['cozinha', 'coordenacao', 'admin']), async (req, res, next) => {
+router.post('/painel-cozinha/feedbacks-lidos/alternar', verificarToken, autorizar(['cozinha', 'coordenacao', 'admin']), async (req, res, next) => {
   try {
     const usuarioId = req.usuarioLogado.id;
-    const { feedbackId } = req.body || {};
-    if (!feedbackId || typeof feedbackId !== 'string') {
+    const parsed = z.object({ feedbackId: z.string().trim().min(1).max(200) }).strict().safeParse(req.body || {});
+    if (!parsed.success) {
       return res.status(400).json({ erro: 'ID de feedback inválido.' });
     }
+    const { feedbackId } = parsed.data;
     
     const existe = await db.select()
       .from(feedbacks_lidos)
       .where(and(eq(feedbacks_lidos.usuario_id, usuarioId), eq(feedbacks_lidos.feedback_id, feedbackId)));
       
-    const agora = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    const agora = getAgoraFormatadoBRT();
 
     if (existe.length > 0) {
       await db.delete(feedbacks_lidos)
@@ -674,25 +719,29 @@ router.post('/painel-cozinha/feedbacks-lidos/alternar', autorizar(['cozinha', 'c
   } catch (erro) { next(erro); }
 });
 
-router.post('/painel-cozinha/feedbacks-lidos/marcar-todos', autorizar(['cozinha', 'coordenacao', 'admin']), async (req, res, next) => {
+router.post('/painel-cozinha/feedbacks-lidos/marcar-todos', verificarToken, autorizar(['cozinha', 'coordenacao', 'admin']), async (req, res, next) => {
   try {
     const usuarioId = req.usuarioLogado.id;
-    const { listaIds } = req.body || {};
-    if (!Array.isArray(listaIds) || listaIds.length === 0) {
+    const parsed = z.object({
+      listaIds: z.array(z.string().trim().min(1).max(200)).max(200, 'Limite máximo de 200 feedbacks por requisição.')
+    }).strict().safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ erro: 'Lista de IDs inválida ou acima do limite permitido.' });
+    }
+    const { listaIds } = parsed.data;
+    if (listaIds.length === 0) {
       return res.json({ sucesso: true, marcados: 0 });
     }
 
-    const agora = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    const agora = getAgoraFormatadoBRT();
     for (const fbId of listaIds) {
-      if (typeof fbId === 'string' && fbId.trim()) {
-        try {
-          await db.insert(feedbacks_lidos).values({
-            usuario_id: usuarioId,
-            feedback_id: fbId,
-            lido_em: agora
-          }).onConflictDoNothing();
-        } catch {}
-      }
+      try {
+        await db.insert(feedbacks_lidos).values({
+          usuario_id: usuarioId,
+          feedback_id: fbId,
+          lido_em: agora
+        }).onConflictDoNothing();
+      } catch {}
     }
     res.json({ sucesso: true, marcados: listaIds.length });
   } catch (erro) { next(erro); }
@@ -741,7 +790,7 @@ router.get('/alunos-especiais/todos', apenasCozinha, async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
-router.get('/restricoes/todas', autorizar(['cozinha', 'professor', 'coordenacao']), async (req, res, next) => {
+router.get('/restricoes/todas', verificarToken, autorizar(['cozinha', 'professor', 'coordenacao']), async (req, res, next) => {
   try {
     const lista = await db.select().from(restricoes).orderBy(restricoes.nome);
     res.json({ sucesso: true, dados: lista.map(r => r.nome) });
@@ -752,10 +801,10 @@ router.post('/alunos-especiais/salvar', apenasCozinha, async (req, res, next) =>
   try {
     const schema = z.object({
        id: z.union([z.number().int().positive(), z.string()]).optional().nullable().transform(v => (v && !isNaN(Number(v)) && Number(v) > 0) ? Number(v) : null),
-       nome: z.string().min(1, 'Nome do aluno é obrigatório.'),
-       restricao: z.union([z.string(), z.array(z.string())]).optional().nullable(),
-       restricoes: z.array(z.string()).optional().nullable(),
-       turma_id: z.union([z.number().int().positive(), z.string()]).transform(v => Number(v)),
+       nome: z.string().trim().min(1, 'Nome do aluno é obrigatório.').max(150),
+       restricao: z.union([z.string().max(300), z.array(z.string().max(100)).max(20)]).optional().nullable(),
+       restricoes: z.array(z.string().max(100)).max(20).optional().nullable(),
+       turma_id: z.coerce.number().int().positive(),
        turma_senai_id: z.union([z.number().int().positive(), z.string()]).optional().nullable().transform(v => (v && !isNaN(Number(v)) && Number(v) > 0) ? Number(v) : null),
        turma_personaliza_id: z.union([z.number().int().positive(), z.string()]).optional().nullable().transform(v => (v && !isNaN(Number(v)) && Number(v) > 0) ? Number(v) : null)
      });
@@ -764,6 +813,8 @@ router.post('/alunos-especiais/salvar', apenasCozinha, async (req, res, next) =>
     if (!parse.success) return res.status(400).json({ erro: 'Dados inválidos: verifique o preenchimento da turma e nome.' });
     
     const { id, nome, restricao, restricoes: restricoesArray, turma_id, turma_senai_id, turma_personaliza_id } = parse.data;
+    const nomeAlunoLimpo = limparTexto(nome);
+    if (!nomeAlunoLimpo) return res.status(400).json({ erro: 'Nome do aluno é obrigatório.' });
     
     // Normalizar lista de restrições (pode vir como array de tags ou string com vírgulas/barras)
     let listaNomes = [];
@@ -774,6 +825,7 @@ router.post('/alunos-especiais/salvar', apenasCozinha, async (req, res, next) =>
     } else if (typeof restricao === 'string' && restricao.trim()) {
       listaNomes = restricao.split(/[/,]/).map(s => s.trim()).filter(Boolean);
     }
+    listaNomes = listaNomes.map(limparTexto).filter(Boolean);
     
     if (listaNomes.length === 0) {
       return res.status(400).json({ erro: 'Informe ao menos uma condição ou restrição clínica.' });
@@ -783,11 +835,11 @@ router.post('/alunos-especiais/salvar', apenasCozinha, async (req, res, next) =>
       let alunoId = id;
 
       if (alunoId) {
-        await tx.update(alunos_especiais).set({ nome: nome.trim() }).where(eq(alunos_especiais.id, alunoId));
+        await tx.update(alunos_especiais).set({ nome: nomeAlunoLimpo }).where(eq(alunos_especiais.id, alunoId));
         await tx.delete(aluno_turmas).where(eq(aluno_turmas.aluno_id, alunoId));
         await tx.delete(aluno_restricoes).where(eq(aluno_restricoes.aluno_id, alunoId));
       } else {
-        const novoAluno = await tx.insert(alunos_especiais).values({ nome: nome.trim() }).returning({ id: alunos_especiais.id });
+        const novoAluno = await tx.insert(alunos_especiais).values({ nome: nomeAlunoLimpo }).returning({ id: alunos_especiais.id });
         alunoId = novoAluno[0].id;
       }
 
@@ -846,19 +898,19 @@ router.delete('/alunos-especiais/:id', apenasCozinha, async (req, res, next) => 
   } catch (erro) { next(erro); }
 });
 
-router.get('/receitas/todas', autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
+router.get('/receitas/todas', verificarToken, autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
   try {
     const dados = await db.select().from(receitas);
     res.json({ sucesso: true, dados });
   } catch (erro) { next(erro); }
 });
 
-router.get('/catalogo-alimentos', autorizar(['cozinha', 'coordenacao', 'admin', 'professor']), async (req, res, next) => {
+router.get('/catalogo-alimentos', verificarToken, autorizar(['cozinha', 'coordenacao', 'admin', 'professor']), async (req, res, next) => {
   try {
     const { categoria, apenasAtivos } = req.query;
     let condicoes = [];
     if (categoria) {
-      condicoes.push(eq(catalogo_alimentos.categoria, categoria));
+      condicoes.push(eq(catalogo_alimentos.categoria, String(categoria)));
     }
     if (apenasAtivos === 'true' || apenasAtivos === true) {
       condicoes.push(eq(catalogo_alimentos.ativo, 1));
@@ -873,16 +925,16 @@ router.get('/catalogo-alimentos', autorizar(['cozinha', 'coordenacao', 'admin', 
 router.post('/catalogo-alimentos', apenasCozinha, async (req, res, next) => {
   try {
     const schema = z.object({
-      nome: z.string().min(1, 'Nome é obrigatório.'),
+      nome: z.string().trim().min(1, 'Nome é obrigatório.').max(150),
       categoria: z.enum([
         'lanche', 'bebida', 'fruta', 'arroz', 'feijao',
         'prato_principal', 'opcao_vegetal', 'guarnicao', 'molho_salada', 'sobremesa'
       ])
-    });
+    }).strict();
     const parse = schema.safeParse(req.body);
     if (!parse.success) return res.status(400).json({ erro: 'Dados inválidos para o catálogo.' });
 
-    const agora = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    const agora = getAgoraFormatadoBRT();
     const nomeLimpo = limparTexto(parse.data.nome);
     if (!nomeLimpo) return res.status(400).json({ erro: 'Nome é obrigatório.' });
 
@@ -899,29 +951,32 @@ router.post('/catalogo-alimentos', apenasCozinha, async (req, res, next) => {
 
 router.post('/calendario/salvar', apenasCozinha, async (req, res, next) => {
   try {
+    const campoAlimento = z.string().max(200).optional().nullable();
     const schema = z.object({
         data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        turmas_ids: z.array(z.number().int().positive()).min(1, "Selecione ao menos uma turma."),
+        turmas_ids: z.array(z.number().int().positive()).min(1, "Selecione ao menos uma turma.").max(100),
         tipo_refeicao: z.enum(['LM', 'A', 'LT']),
-        lanche_padrao: z.string().optional().nullable(),
-        lanche_dieta: z.string().optional().nullable(),
+        lanche_padrao: campoAlimento,
+        lanche_dieta: campoAlimento,
         // Componentes estruturados
-        lanche: z.string().optional().nullable(),
-        bebida: z.string().optional().nullable(),
-        fruta: z.string().optional().nullable(),
-        arroz: z.string().optional().nullable(),
-        feijao: z.string().optional().nullable(),
-        prato_principal: z.string().optional().nullable(),
-        opcao_vegetal: z.string().optional().nullable(),
-        guarnicao: z.string().optional().nullable(),
-        molho_salada: z.string().optional().nullable(),
-        sobremesa: z.string().optional().nullable(),
-        prato_principal_dieta: z.string().optional().nullable(),
+        lanche: campoAlimento,
+        bebida: campoAlimento,
+        fruta: campoAlimento,
+        arroz: campoAlimento,
+        feijao: campoAlimento,
+        prato_principal: campoAlimento,
+        opcao_vegetal: campoAlimento,
+        guarnicao: campoAlimento,
+        molho_salada: campoAlimento,
+        sobremesa: campoAlimento,
+        prato_principal_dieta: campoAlimento,
         ignorarSimilaridade: z.boolean().optional()
       });
 
     const parse = schema.safeParse(req.body);
-    if (!parse.success) return res.status(400).json({ erro: 'Violação de regras no envio do cardápio.' });
+    if (!parse.success || !isDataIsoValida(parse.data.data)) {
+      return res.status(400).json({ erro: 'Violação de regras no envio do cardápio.' });
+    }
 
     const { 
       data, turmas_ids, tipo_refeicao, 
@@ -1064,31 +1119,34 @@ router.post('/calendario/salvar', apenasCozinha, async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
-router.get('/parametros', autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
+router.get('/parametros', verificarToken, autorizar(['cozinha', 'coordenacao']), async (req, res, next) => {
   try {
     const dados = await db.select().from(parametros_sistema);
     res.json({ sucesso: true, dados });
   } catch (erro) { next(erro); }
 });
 
+const CHAVE_PARAMETRO_REGEX = /^[a-z0-9_]{2,64}$/;
+
 router.post('/parametros', apenasCozinha, async (req, res, next) => {
   try {
     const schema = z.object({
-      chave: z.string().min(1),
-      valor: z.number(),
-      descricao: z.string()
-    });
+      chave: z.string().trim().regex(CHAVE_PARAMETRO_REGEX, 'Chave de parâmetro inválida.'),
+      valor: z.number().finite().min(0).max(10000),
+      descricao: z.string().max(300)
+    }).strict();
     
     const parse = schema.safeParse(req.body);
     if (!parse.success) return res.status(400).json({ erro: 'Estrutura do parâmetro corrompida.' });
     
     const { chave, valor, descricao } = parse.data;
+    const descLimpa = limparTexto(descricao) || '';
     const existe = await db.select().from(parametros_sistema).where(eq(parametros_sistema.chave, chave));
     
     if (existe.length > 0) {
       await db.update(parametros_sistema).set({ valor }).where(eq(parametros_sistema.chave, chave));
     } else {
-      await db.insert(parametros_sistema).values({ chave, valor, descricao });
+      await db.insert(parametros_sistema).values({ chave, valor, descricao: descLimpa });
     }
     
     res.json({ sucesso: true });
@@ -1097,12 +1155,30 @@ router.post('/parametros', apenasCozinha, async (req, res, next) => {
 
 router.put('/parametros', apenasCozinha, async (req, res, next) => {
   try {
-    // Expect body: { parametros: { chave1: valor1, chave2: valor2, ... } }
     const payload = req.body && req.body.parametros ? req.body.parametros : req.body;
-    if (!payload || typeof payload !== 'object') return res.status(400).json({ erro: 'Payload inválido.' });
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return res.status(400).json({ erro: 'Payload inválido.' });
+    }
+
+    const entries = Object.entries(payload);
+    if (entries.length === 0 || entries.length > 50) {
+      return res.status(400).json({ erro: 'Quantidade de parâmetros inválida.' });
+    }
+
+    const validados = [];
+    for (const [chave, valorRaw] of entries) {
+      if (!CHAVE_PARAMETRO_REGEX.test(chave)) {
+        return res.status(400).json({ erro: `Chave de parâmetro inválida: ${chave}` });
+      }
+      const valor = Number(valorRaw);
+      if (!Number.isFinite(valor) || valor < 0 || valor > 10000) {
+        return res.status(400).json({ erro: `Valor numérico inválido para o parâmetro: ${chave}` });
+      }
+      validados.push([chave, valor]);
+    }
 
     await db.transaction(async (tx) => {
-      for (const [chave, valor] of Object.entries(payload)) {
+      for (const [chave, valor] of validados) {
         const existe = await tx.select().from(parametros_sistema).where(eq(parametros_sistema.chave, chave));
         if (existe.length > 0) {
           await tx.update(parametros_sistema).set({ valor }).where(eq(parametros_sistema.chave, chave));
@@ -1116,26 +1192,29 @@ router.put('/parametros', apenasCozinha, async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
-router.post('/painel-cozinha/exportar-csv', apenasCozinha, async (req, res, next) => {
+router.post('/painel-cozinha/exportar-csv', apenasCozinha, limitadorBiCsv, async (req, res, next) => {
   try {
     const schema = z.object({
        dados: z.array(z.object({
-        data: z.string(),
-        turno: z.string(),
-        lanche_padrao: z.string(),
-        lixo_limpo: z.number(),
-        lixo_sujo: z.number(),
-        taxaAprovacao: z.number()
+        data: z.string().max(40),
+        turno: z.string().max(40),
+        lanche_padrao: z.string().max(250),
+        lixo_limpo: z.number().finite(),
+        lixo_sujo: z.number().finite(),
+        taxaAprovacao: z.number().finite()
       })).max(5000, "Limite de exportação excedido.")
-    });
+    }).strict();
 
     const parse = schema.safeParse(req.body);
     if (!parse.success) return res.status(400).json({ erro: 'Carga de dados inválida ou excessiva.' });
 
+    // SEC-022: Sanitização RFC 4180 contra CSV Formula Injection (aspas simples DENTRO das aspas duplas + espaços iniciais)
     const sanitizarCelula = (texto) => {
         if (typeof texto !== 'string') return texto;
-        const str = texto.replace(/"/g, '""');
-        if (/^[=+\-@\t\r\n]/.test(str)) return `'"${str}"`;
+        let str = texto.replace(/\r?\n/g, ' ').replace(/"/g, '""');
+        if (/^[\s]*[=+\-@\t\r\n]/.test(str)) {
+          str = `'${str}`;
+        }
         return `"${str}"`;
     };
 
