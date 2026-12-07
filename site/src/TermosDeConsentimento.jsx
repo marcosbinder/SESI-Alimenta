@@ -119,10 +119,10 @@ export function TermosDeConsentimento() {
             </div>
             <div>
               <h2 className="text-lg md:text-xl font-black text-zinc-900 mb-2 md:mb-3 uppercase tracking-wide group-hover:text-primaria transition-colors duration-300">
-                Tratamento de Dados Sensíveis
+                Tratamento de Dados Sensíveis e de Menores (LGPD Arts. 11 e 14)
               </h2>
               <p className="text-zinc-500 font-medium leading-relaxed text-sm md:text-base">
-                O sistema processa dados de saúde (restrições alimentares) sob a premissa de que a instituição de ensino, na figura de Controladora dos Dados, já possui a devida autorização legal dos pais ou responsáveis para o tratamento dessas informações no ambiente escolar. O desenvolvedor atua exclusivamente na manutenção do código, sem qualquer poder de decisão sobre a finalidade da coleta de dados.
+                O sistema trata dados pessoais de saúde (restrições alimentares e alergias de crianças e adolescentes) exclusivamente para proteção da vida, segurança alimentar e execução da rotina do refeitório escolar, sob responsabilidade da unidade escolar na condição de Controladora (LGPD Art. 5º, VI). O tratamento de dados de menores exige consentimento específico e em destaque de ao menos um dos pais ou responsável legal (Art. 14, § 1º), mantido em arquivo físico ou digital pela secretaria escolar. Solicitações relativas à proteção de dados devem ser encaminhadas ao Encarregado de Dados (DPO) da instituição pela secretaria/direção da unidade.
               </p>
             </div>
           </section>
@@ -147,10 +147,10 @@ export function TermosDeConsentimento() {
             </div>
             <div>
               <h2 className="text-lg md:text-xl font-black text-zinc-900 mb-2 md:mb-3 uppercase tracking-wide group-hover:text-primaria transition-colors duration-300">
-                Retenção e Exclusão
+                Retenção, Expurgo e Eliminação de Dados
               </h2>
               <p className="text-zinc-500 font-medium leading-relaxed text-sm md:text-base">
-                Para solicitar a exclusão permanente de sua conta ou retificação de dados registrados na plataforma, o usuário deverá utilizar a ferramenta de "Reportar Erro" ou contatar a administração do sistema, que executará a remoção manual no banco de dados.
+                Os registros operacionais são retidos apenas durante o ano letivo vigente, sendo expurgados na virada letiva. Cópias de segurança locais seguem retenção automática máxima de 30 dias. O titular ou responsável legal pode solicitar, a qualquer momento, acesso, correção, anonimização ou eliminação de dados pessoais (LGPD Art. 18) junto à direção escolar ou administração do sistema, que providenciará a exclusão definitiva na base ativa e o ciclo de expurgo das cópias de segurança.
               </p>
             </div>
           </section>
@@ -161,10 +161,10 @@ export function TermosDeConsentimento() {
             </div>
             <div>
               <h2 className="text-lg md:text-xl font-black text-zinc-900 mb-2 md:mb-3 uppercase tracking-wide group-hover:text-primaria transition-colors duration-300">
-                Aceite Irrevogável
+                Ciência, Direitos do Titular e Revogação de Consentimento
               </h2>
               <p className="text-zinc-500 font-medium leading-relaxed text-sm md:text-base">
-                A inserção de usuário e senha na tela de login e o acesso subsequente à plataforma configuram o aceite expresso, irrevogável e incondicional de todas as regras aqui dispostas.
+                O acesso autenticado à plataforma implica ciência das regras operacionais e de privacidade aqui descritas. Nos termos dos Arts. 8º, § 5º, e 18, IX, da LGPD, o consentimento pode ser revogado a qualquer momento mediante solicitação gratuita e facilitada à direção escolar ou ao Encarregado de Dados (DPO), sem prejuízo da licitude do tratamento realizado anteriormente.
               </p>
             </div>
           </section>

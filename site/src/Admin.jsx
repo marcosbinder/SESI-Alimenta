@@ -242,10 +242,8 @@ export default function Admin() {
     setIsProcessando(false);
   };
 
-  const alternarStatusUsuario = async (id, statusAtual, usuario) => {
-    const contaProtegida = ['DesenvolvedorAdmin', 'admin'].includes(usuario);
-
-    if (contaProtegida && statusAtual) {
+  const alternarStatusUsuario = async (id, statusAtual, protegida) => {
+    if (protegida && statusAtual) {
       mostrarToast('Esta conta é protegida e não pode ser desativada.', 'erro');
       return;
     }
@@ -642,7 +640,7 @@ export default function Admin() {
                           <select
                             value={u.tipo}
                             onChange={(e) => alterarTipoUsuario(u.id, e.target.value, u.usuario)}
-                            disabled={isProcessando || (['DesenvolvedorAdmin'].includes(u.usuario))}
+                            disabled={isProcessando || Boolean(u.protegida)}
                             className="bg-zinc-100 hover:bg-zinc-200 border border-zinc-200 text-zinc-800 text-[11px] font-black uppercase tracking-wider rounded-lg px-2.5 py-1.5 outline-none focus:ring-2 focus:ring-primaria/20 cursor-pointer transition-colors disabled:opacity-50"
                             title="Alterar perfil deste usuário"
                           >
@@ -658,7 +656,7 @@ export default function Admin() {
                            </span>
                         </td>
                         <td className="py-4 text-right space-x-2">
-                          <button onClick={() => alternarStatusUsuario(u.id, u.ativo, u.usuario)} disabled={isProcessando || (u.ativo && ['DesenvolvedorAdmin', 'admin'].includes(u.usuario))} className={`px-3 py-2 rounded-lg font-bold transition-colors text-[10px] uppercase tracking-wider disabled:opacity-30 ${u.ativo ? 'bg-red-50 text-red-600 hover:bg-red-100' : 'bg-green-50 text-green-600 hover:bg-green-100'}`}>
+                          <button onClick={() => alternarStatusUsuario(u.id, u.ativo, u.protegida)} disabled={isProcessando || (u.ativo && Boolean(u.protegida))} className={`px-3 py-2 rounded-lg font-bold transition-colors text-[10px] uppercase tracking-wider disabled:opacity-30 ${u.ativo ? 'bg-red-50 text-red-600 hover:bg-red-100' : 'bg-green-50 text-green-600 hover:bg-green-100'}`}>
                             {u.ativo ? 'Desativar' : 'Reativar'}
                           </button>
                           <button onClick={() => setModalResetSenha({ visivel: true, id: u.id, nome: u.usuario, novaSenha: '' })} disabled={isProcessando} className="bg-blue-50 text-blue-600 px-3 py-2 rounded-lg font-bold hover:bg-blue-100 transition-colors text-[10px] uppercase tracking-wider">
@@ -777,7 +775,12 @@ export default function Admin() {
                         {notificacaoForm.titulo || 'Sem Título'}
                       </h4>
                       <div className="prose prose-zinc prose-sm md:prose-base max-w-none prose-headings:font-black prose-a:text-primaria prose-a:no-underline hover:prose-a:underline prose-p:leading-relaxed prose-strong:text-zinc-800">
-                        <ReactMarkdown>
+                        <ReactMarkdown
+                          components={{
+                            a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+                            img: () => null
+                          }}
+                        >
                           {formatarEspacos(notificacaoForm.mensagem || '*A mensagem aparecerá aqui...*')}
                         </ReactMarkdown>
                       </div>
@@ -830,7 +833,14 @@ export default function Admin() {
                               {notif.titulo}
                             </h4>
                             <div className="text-[13px] text-zinc-500 line-clamp-2 leading-relaxed mt-1 prose prose-sm max-w-none prose-p:my-0 prose-headings:my-0 prose-a:text-primaria">
-                              <ReactMarkdown>{formatarEspacos(notif.mensagem)}</ReactMarkdown>
+                              <ReactMarkdown
+                                components={{
+                                  a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+                                  img: () => null
+                                }}
+                              >
+                                {formatarEspacos(notif.mensagem)}
+                              </ReactMarkdown>
                             </div>
                             <div className="flex justify-between items-center mt-4 pt-4 border-t border-zinc-200/60">
                               <span className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1">

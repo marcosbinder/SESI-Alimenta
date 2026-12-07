@@ -6,6 +6,7 @@ function SessionTimer() {
   const navigate = useNavigate();
 
   const executarLogoutForcado = useCallback(() => {
+    fetch('/api/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     localStorage.clear();
     navigate('/login', { state: { erro_sessao: 'Sessão administrativa encerrada por limite de tempo ou inatividade.' }, replace: true });
   }, [navigate]);

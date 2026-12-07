@@ -405,7 +405,13 @@ export default function EstatisticasBI({ readOnly = false }) {
   const exportarCSV_BI = () => {
     if (!dadosGrafico || dadosGrafico.length === 0) return;
     const cabecalho = "Data,Turno_ou_Visao,Prato_Principal,Arroz,Feijao,Guarnicao,Salada_Vegetal,Molho,Fruta,Sobremesa,Bebida,Dieta,Presenca_Total,Sobra_Cuba_Kg,Resto_Prato_Kg,Aprovacao_Qtd,Rejeicao_Qtd,Taxa_Aprovacao_Pct\n";
-    const escapeCsv = (str) => `"${(str || '').replace(/"/g, '""')}"`;
+    const escapeCsv = (val) => {
+      let str = String(val ?? '').replace(/\r?\n/g, ' ').replace(/"/g, '""');
+      if (/^[\s]*[=+\-@\t\r\n]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str}"`;
+    };
     const linhas = dadosGrafico.map(d => 
       `${escapeCsv(d.data)},${escapeCsv(d.turno || 'Dia Completo')},${escapeCsv(d.prato_principal || d.lanche_padrao)},${escapeCsv(d.arroz)},${escapeCsv(d.feijao)},${escapeCsv(d.guarnicao)},${escapeCsv(d.opcao_vegetal)},${escapeCsv(d.molho_salada)},${escapeCsv(d.fruta)},${escapeCsv(d.sobremesa)},${escapeCsv(d.bebida)},${escapeCsv(d.prato_principal_dieta || d.lanche_dieta)},${d.presenca_total || 0},${d.lixo_limpo || 0},${d.lixo_sujo || 0},${d.aprovacao || 0},${d.rejeicao || 0},${d.taxaAprovacao || 0}`
     ).join("\n");
@@ -417,6 +423,7 @@ export default function EstatisticasBI({ readOnly = false }) {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
 

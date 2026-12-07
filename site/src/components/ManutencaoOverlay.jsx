@@ -11,6 +11,7 @@ export default function ManutencaoOverlay({ mensagem, previsao }) {
   const [totpCode, setTotpCode] = useState('');
   const [etapa2FA, setEtapa2FA] = useState(false);
   const [usuarioId2FA, setUsuarioId2FA] = useState(null);
+  const [preAuthToken, setPreAuthToken] = useState('');
   const [erroLogin, setErroLogin] = useState('');
   const [carregando, setCarregando] = useState(false);
 
@@ -37,12 +38,20 @@ export default function ManutencaoOverlay({ mensagem, previsao }) {
 
         if (dados.exige2FA) {
           setUsuarioId2FA(dados.usuarioId);
+          setPreAuthToken(dados.preAuthToken || '');
           setEtapa2FA(true);
           setCarregando(false);
           return;
         }
 
+        if (dados.exigeSetup2FA) {
+          setErroLogin('Conclua a configuração inicial do 2FA na tela principal de login (/login).');
+          setCarregando(false);
+          return;
+        }
+
         if (dados.tipo !== 'admin') {
+          await fetch('/api/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
           setErroLogin('Apenas administradores de TI podem acessar durante a manutenção.');
           setCarregando(false);
           return;
@@ -57,7 +66,7 @@ export default function ManutencaoOverlay({ mensagem, previsao }) {
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ usuarioId: usuarioId2FA, token: totpCode })
+          body: JSON.stringify({ usuarioId: usuarioId2FA, token: totpCode, preAuthToken })
         });
         const dados = await res.json();
 
@@ -68,6 +77,7 @@ export default function ManutencaoOverlay({ mensagem, previsao }) {
         }
 
         if (dados.tipo !== 'admin') {
+          await fetch('/api/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
           setErroLogin('Apenas administradores de TI podem acessar durante a manutenção.');
           setCarregando(false);
           return;

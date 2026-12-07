@@ -661,6 +661,7 @@ export default function Cozinha() {
         },
         body: JSON.stringify({ dados: dadosBIFiltrados || [] })
       });
+      if (!res.ok) throw new Error('Falha ao gerar arquivo CSV');
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -679,6 +680,7 @@ export default function Cozinha() {
   const carregarLogoSesiBase64 = async () => {
     try {
       const res = await fetch('/logo_deitada.png');
+      if (!res.ok) throw new Error('Falha ao gerar arquivo CSV');
       const blob = await res.blob();
       return await new Promise((resolve) => {
         const reader = new FileReader();

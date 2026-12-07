@@ -187,7 +187,13 @@ function Topbar({ titulo }) {
   const coresForca = ['bg-zinc-200', 'bg-red-500', 'bg-orange-500', 'bg-yellow-400', 'bg-green-500'];
   const labelsForca = ['Muito Fraca', 'Fraca', 'Razoável', 'Forte', 'Muito Forte'];
 
-  const sair = () => { localStorage.clear(); navigate('/login'); };
+  const sair = async () => {
+    try {
+      await api('/api/logout', { method: 'POST' });
+    } catch {}
+    localStorage.clear();
+    navigate('/login');
+  };
 
   const trocarSenha = async () => {
     setMsgErro(''); setMsgSucesso('');
@@ -375,7 +381,14 @@ function MenuSino() {
             
             <div className="p-6 md:p-10 overflow-y-auto flex-1 bg-white">
               <div className="prose prose-zinc prose-orange max-w-none prose-headings:font-black prose-a:text-orange-600 prose-p:leading-relaxed text-zinc-700">
-                <ReactMarkdown>{avisoExpandido.mensagem}</ReactMarkdown>
+                <ReactMarkdown
+                  components={{
+                    a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+                    img: () => null
+                  }}
+                >
+                  {avisoExpandido.mensagem}
+                </ReactMarkdown>
               </div>
             </div>
             
